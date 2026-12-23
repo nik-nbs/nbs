@@ -2887,6 +2887,365 @@ Y_UNIT_TEST_SUITE(TLocalNVMeServiceTest)
                 "#" << i);
         }
     }
+
+    Y_UNIT_TEST_F(ShouldListDirtyDevices, TFixture)
+    {
+        auto listDirty = [&]
+        {
+            auto [devices, error] =
+                Service->ListDirtyNVMeDevices().GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+
+            TVector<TString> serialNumbers;
+            for (const auto& device: devices) {
+                serialNumbers.push_back(device.GetSerialNumber());
+            }
+            return serialNumbers;
+        };
+
+        // The service doesn't know the state of devices yet.
+        {
+            auto [_, error] = Service->ListDirtyNVMeDevices().GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        SetProviderReady();
+        {
+            auto [_, error] = ListNVMeDevices();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>{}, listDirty());
+
+        SysFs->GetVfioDeviceForPCIDeviceImpl = [](const TString&) -> TString
+        {
+            return "vfio0";
+        };
+
+        const auto& serialNumber = Devices[0].GetSerialNumber();
+        const TString ctrlPath = "/dev/nvme0";
+
+        {
+            auto [_, error] =
+                Service->AcquireNVMeDevice(serialNumber, EmptyIdempotenceId)
+                    .GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>{serialNumber}, listDirty());
+
+        // Sanitize in progress, then failed: the device is still dirty.
+        {
+            auto future =
+                Service->ReleaseNVMeDevice(serialNumber, EmptyIdempotenceId);
+            NVMeManager->WaitSanitizeRequested();
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                TVector<TString>{serialNumber},
+                listDirty());
+
+            NVMeManager->UpdateSanitizeStatus(ctrlPath, MakeError(E_FAIL), 0);
+            const auto& error = future.GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FAIL,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>{serialNumber}, listDirty());
+
+        // Sanitize succeeded: the device is clean.
+        {
+            auto future =
+                Service->ReleaseNVMeDevice(serialNumber, EmptyIdempotenceId);
+            NVMeManager->WaitSanitizeRequested();
+            NVMeManager->UpdateSanitizeStatus(ctrlPath, MakeError(S_OK), 100.0);
+            const auto& error = future.GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>{}, listDirty());
+    }
+
+    Y_UNIT_TEST_F(ShouldListDirtyDevicesRestoredFromCache, TFixture)
+    {
+        Service->Stop();
+
+        {
+            NProto::TLocalNVMeServiceState proto;
+            for (const auto& device: Devices) {
+                *proto.AddDevices() = device;
+            }
+            // Acquired before the restart; the device has vanished since.
+            proto.AddAcquiredDevices()->SetSerialNumber("NVME_GONE");
+            proto.AddAcquiredDevices()->SetSerialNumber(
+                Devices[1].GetSerialNumber());
+            SerializeToTextFormat(proto, Config->GetStateCacheFilePath());
+        }
+
+        Service = CreateService();
+        Service->Start();
+
+        auto [devices, error] = [&]
+        {
+            for (;;) {
+                auto r = Service->ListDirtyNVMeDevices().GetValueSync();
+                if (!HasError(r) || r.GetError().GetCode() != E_REJECTED) {
+                    return r;
+                }
+                Sleep(100ms);
+            }
+        }();
+
+        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(2, devices.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            Devices[1].GetSerialNumber(),
+            devices[0].GetSerialNumber());
+        UNIT_ASSERT_VALUES_EQUAL(
+            Devices[1].GetPCIAddress(),
+            devices[0].GetPCIAddress());
+        UNIT_ASSERT_VALUES_EQUAL("NVME_GONE", devices[1].GetSerialNumber());
+        UNIT_ASSERT_VALUES_EQUAL("", devices[1].GetPCIAddress());
+    }
+
+    Y_UNIT_TEST_F(ShouldReserveDeviceForMaintenance, TFixture)
+    {
+        SetProviderReady();
+        UNIT_ASSERT(!HasError(ListNVMeDevices()));
+
+        SysFs->GetVfioDeviceForPCIDeviceImpl = [](const TString&) -> TString
+        {
+            return "vfio0";
+        };
+
+        const auto& serialNumber = Devices[0].GetSerialNumber();
+
+        auto check = [&](ui32 code, const NProto::TError& error)
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                code,
+                error.GetCode(),
+                FormatError(error));
+        };
+
+        auto start = [&](const TString& device, bool dryRun = false)
+        {
+            return Service->StartNVMeDeviceMaintenance(device, dryRun)
+                .GetValueSync();
+        };
+
+        auto finish = [&](const TString& device)
+        {
+            return Service->FinishNVMeDeviceMaintenance(device).GetValueSync();
+        };
+
+        auto acquire = [&]
+        {
+            return Service->AcquireNVMeDevice(serialNumber, EmptyIdempotenceId)
+                .GetValueSync()
+                .GetError();
+        };
+
+        auto getState = [&]
+        {
+            const auto [devices, error] = ListNVMeDevices();
+            check(S_OK, error);
+            return devices[0].GetDeviceState();
+        };
+
+        for (const TString device: {"", "UNK", "00.0", "0000:ff:00.0"}) {
+            check(E_NOT_FOUND, start(device));
+            check(E_NOT_FOUND, finish(device));
+        }
+
+        // Dry run doesn't reserve the device.
+        check(S_OK, start(serialNumber, true));
+        check(S_ALREADY, finish(serialNumber));
+
+        check(S_OK, acquire());
+        check(E_TRY_AGAIN, start(serialNumber, true));
+        UNIT_ASSERT_EQUAL(NProto::NVME_DEVICE_STATE_ONLINE, getState());
+
+        // The device is reserved while it is still in use.
+        check(E_TRY_AGAIN, start("0000:F1:00.0"));
+        check(E_TRY_AGAIN, start("f1:00.0"));
+        UNIT_ASSERT_EQUAL(NProto::NVME_DEVICE_STATE_MAINTENANCE, getState());
+
+        {
+            auto future =
+                Service->ReleaseNVMeDevice(serialNumber, EmptyIdempotenceId);
+            NVMeManager->WaitSanitizeRequested();
+            check(E_TRY_AGAIN, start(serialNumber));
+            NVMeManager->UpdateSanitizeStatus(
+                "/dev/nvme0",
+                MakeError(S_OK),
+                100.0);
+            check(S_OK, future.GetValueSync());
+        }
+
+        check(S_OK, start(serialNumber));
+        check(E_INVALID_STATE, acquire());
+
+        // The reservation survives a restart.
+        Service->Stop();
+        Service = CreateService();
+        Service->Start();
+
+        UNIT_ASSERT_EQUAL(NProto::NVME_DEVICE_STATE_MAINTENANCE, getState());
+        check(E_INVALID_STATE, acquire());
+
+        check(S_OK, finish(serialNumber));
+        check(S_ALREADY, finish(serialNumber));
+        UNIT_ASSERT_EQUAL(NProto::NVME_DEVICE_STATE_ONLINE, getState());
+        check(S_OK, acquire());
+    }
+
+    Y_UNIT_TEST_F(ShouldWriteOffDevice, TFixture)
+    {
+        SetProviderReady();
+        UNIT_ASSERT(!HasError(ListNVMeDevices()));
+
+        SysFs->GetVfioDeviceForPCIDeviceImpl = [](const TString&) -> TString
+        {
+            return "vfio0";
+        };
+
+        const auto& serialNumber = Devices[0].GetSerialNumber();
+
+        auto check = [&](ui32 code, const NProto::TError& error)
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                code,
+                error.GetCode(),
+                FormatError(error));
+        };
+
+        auto writeOff = [&](const TString& device)
+        {
+            return Service->WriteOffNVMeDevice(device).GetValueSync();
+        };
+
+        auto dirtyCount = [&]
+        {
+            const auto [devices, error] =
+                Service->ListDirtyNVMeDevices().GetValueSync();
+            check(S_OK, error);
+            return devices.size();
+        };
+
+        auto acquire = [&]
+        {
+            return Service->AcquireNVMeDevice(serialNumber, EmptyIdempotenceId)
+                .GetValueSync()
+                .GetError();
+        };
+
+        check(E_NOT_FOUND, writeOff("UNK"));
+        check(E_NOT_FOUND, writeOff(Devices[0].GetPCIAddress()));
+        check(S_ALREADY, writeOff(serialNumber));
+
+        check(S_OK, acquire());
+        UNIT_ASSERT_VALUES_EQUAL(1, dirtyCount());
+
+        // The sanitize fails: the device can't be cleaned.
+        {
+            auto future =
+                Service->ReleaseNVMeDevice(serialNumber, EmptyIdempotenceId);
+            NVMeManager->WaitSanitizeRequested();
+            check(E_TRY_AGAIN, writeOff(serialNumber));
+            NVMeManager->UpdateSanitizeStatus(
+                "/dev/nvme0",
+                MakeError(E_FAIL),
+                0);
+            check(E_FAIL, future.GetValueSync());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(1, dirtyCount());
+
+        check(S_OK, writeOff(serialNumber));
+        UNIT_ASSERT_VALUES_EQUAL(0, dirtyCount());
+        check(
+            S_OK,
+            Service->StartNVMeDeviceMaintenance(serialNumber, false)
+                .GetValueSync());
+
+        // Nobody can get the device with someone else's data.
+        check(E_INVALID_STATE, acquire());
+
+        // Back in service, the device requires cleanup again.
+        check(
+            S_OK,
+            Service->FinishNVMeDeviceMaintenance(serialNumber).GetValueSync());
+        UNIT_ASSERT_VALUES_EQUAL(1, dirtyCount());
+        check(E_INVALID_STATE, acquire());
+    }
+
+    Y_UNIT_TEST_F(ShouldConsiderDevicesDirtyIfCacheIsBroken, TFixture)
+    {
+        Service->Stop();
+
+        {
+            TFileOutput file{Config->GetStateCacheFilePath()};
+            file << "broken ;;";
+        }
+
+        Service = CreateService();
+        Service->Start();
+        SetProviderReady();
+
+        const auto [devices, listError] = ListNVMeDevices();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            listError.GetCode(),
+            FormatError(listError));
+
+        {
+            const auto [dirty, error] =
+                Service->ListDirtyNVMeDevices().GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL(Devices.size(), dirty.size());
+        }
+
+        // A successful release makes the device clean.
+        {
+            auto future = Service->ReleaseNVMeDevice(
+                Devices[0].GetSerialNumber(),
+                EmptyIdempotenceId);
+            NVMeManager->WaitSanitizeRequested();
+            NVMeManager->UpdateSanitizeStatus(
+                "/dev/nvme0",
+                MakeError(S_OK),
+                100.0);
+            const auto& error = future.GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        const auto state = LoadStateFromCache();
+        UNIT_ASSERT_VALUES_EQUAL(
+            Devices.size() - 1,
+            state.AcquiredDevicesSize());
+    }
 }
 
 }   // namespace NCloud::NBlockStore

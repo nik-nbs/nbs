@@ -8,6 +8,7 @@ RECURSE(
     disk_registry
     disk_registry_proxy
     fresh_blocks_writer
+    local_nvme
     model
     partition
     partition2

@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package NCloud.NBlockStore.NProto;
+
+import "cloud/blockstore/public/api/protos/cms.proto";
+import "cloud/storage/core/protos/error.proto";
+
+option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/libs/storage/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+// Apply CMS actions to the local NVMe devices of the receiving host.
+
+message TLocalNVMeCmsActionRequest
+{
+    // REMOVE_HOST, REMOVE_DEVICE and ADD_DEVICE actions for this host.
+    repeated TAction Actions = 1;
+}
+
+message TLocalNVMeCmsActionResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // Results, one per action:
+    //  S_OK         the host or the device can be taken away (or is returned to
+    //               service);
+    //  E_TRY_AGAIN  local NVMe devices require cleanup;
+    //  E_NOT_FOUND  there is no such device.
+    repeated NCloud.NProto.TError Results = 2;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Let a device that can't be sanitized be taken away with client data on it.
+
+message TWriteOffNVMeDeviceRequest
+{
+    // Serial number of the device.
+    string SerialNumber = 1;
+}
+
+message TWriteOffNVMeDeviceResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+}

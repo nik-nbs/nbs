@@ -2,6 +2,7 @@ PROTO_LIBRARY()
 
 SRCS(
     disk.proto
+    local_nvme_events.proto
     part.proto
     volume.proto
 )

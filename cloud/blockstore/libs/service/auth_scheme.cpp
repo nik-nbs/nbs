@@ -219,6 +219,7 @@ TPermissionList GetRequestPermissions(
         perms("cms", {EPermission::Update}),
         perms("acquirenvmedevice", {EPermission::Update}),
         perms("releasenvmedevice", {EPermission::Update}),
+        perms("writeoffnvmedevice", {EPermission::Update}),
 
         // Delete
         perms("deletecheckpointdata", {EPermission::Delete}),

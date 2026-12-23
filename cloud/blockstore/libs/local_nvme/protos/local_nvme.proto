@@ -63,4 +63,16 @@ message TLocalNVMeServiceState
 
     // List of acquired NVMe devices.
     repeated TAcquiredDevice AcquiredDevices = 2;
+
+    message TMaintenanceDevice
+    {
+        // Serial number of the device.
+        string SerialNumber = 1;
+
+        // The device may be taken away without cleanup.
+        bool WrittenOff = 2;
+    }
+
+    // List of NVMe devices reserved for maintenance.
+    repeated TMaintenanceDevice MaintenanceDevices = 3;
 };

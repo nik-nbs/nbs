@@ -1,6 +1,7 @@
 #include "service_actor.h"
 
 #include <cloud/blockstore/libs/storage/api/disk_agent.h>
+#include <cloud/blockstore/libs/storage/api/local_nvme.h>
 #include <cloud/blockstore/libs/storage/disk_agent/disk_agent_private.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
@@ -82,6 +83,10 @@ private:
         const TEvDiskAgentPrivate::TEvReleaseNVMeDeviceResponse::TPtr& ev,
         const TActorContext& ctx);
 
+    void HandleWriteOffNVMeDeviceResponse(
+        const TEvLocalNVMe::TEvWriteOffNVMeDeviceResponse::TPtr& ev,
+        const TActorContext& ctx);
+
     void HandleListNVMeDevicesUndelivery(
         const TEvDiskAgentPrivate::TEvListNVMeDevicesRequest::TPtr& ev,
         const TActorContext& ctx);
@@ -92,6 +97,10 @@ private:
 
     void HandleReleaseNVMeDeviceUndelivery(
         const TEvDiskAgentPrivate::TEvReleaseNVMeDeviceRequest::TPtr& ev,
+        const TActorContext& ctx);
+
+    void HandleWriteOffNVMeDeviceUndelivery(
+        const TEvLocalNVMe::TEvWriteOffNVMeDeviceRequest::TPtr& ev,
         const TActorContext& ctx);
 };
 
@@ -162,6 +171,19 @@ void TLocalNVMeDeviceOpsActor::HandleReleaseNVMeDeviceResponse(
     Die(ctx);
 }
 
+void TLocalNVMeDeviceOpsActor::HandleWriteOffNVMeDeviceResponse(
+    const TEvLocalNVMe::TEvWriteOffNVMeDeviceResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+
+    auto response =
+        std::make_unique<TEvService::TEvExecuteActionResponse>(msg->GetError());
+    NCloud::Reply(ctx, *RequestInfo, std::move(response));
+
+    Die(ctx);
+}
+
 void TLocalNVMeDeviceOpsActor::HandleListNVMeDevicesUndelivery(
     const TEvDiskAgentPrivate::TEvListNVMeDevicesRequest::TPtr& ev,
     const TActorContext& ctx)
@@ -214,6 +236,23 @@ void TLocalNVMeDeviceOpsActor::HandleReleaseNVMeDeviceUndelivery(
     Die(ctx);
 }
 
+void TLocalNVMeDeviceOpsActor::HandleWriteOffNVMeDeviceUndelivery(
+    const TEvLocalNVMe::TEvWriteOffNVMeDeviceRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    LOG_WARN(
+        ctx,
+        TBlockStoreComponents::SERVICE,
+        "Write off NVMe device request undelivered");
+
+    auto response = std::make_unique<TEvService::TEvExecuteActionResponse>(
+        MakeError(E_PRECONDITION_FAILED, "Local NVMe service not found"));
+    NCloud::Reply(ctx, *RequestInfo, std::move(response));
+    Die(ctx);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 STFUNC(TLocalNVMeDeviceOpsActor::StateWork)
@@ -242,6 +281,14 @@ STFUNC(TLocalNVMeDeviceOpsActor::StateWork)
         HFunc(
             TEvDiskAgentPrivate::TEvReleaseNVMeDeviceRequest,
             HandleReleaseNVMeDeviceUndelivery);
+
+        HFunc(
+            TEvLocalNVMe::TEvWriteOffNVMeDeviceResponse,
+            HandleWriteOffNVMeDeviceResponse);
+
+        HFunc(
+            TEvLocalNVMe::TEvWriteOffNVMeDeviceRequest,
+            HandleWriteOffNVMeDeviceUndelivery);
 
         default:
             HandleUnexpectedEvent(
@@ -345,6 +392,42 @@ public:
     }
 };
 
+////////////////////////////////////////////////////////////////////////////////
+
+class TWriteOffNVMeDeviceActor final: public TLocalNVMeDeviceOpsActor
+{
+public:
+    using TLocalNVMeDeviceOpsActor::TLocalNVMeDeviceOpsActor;
+
+    void DoBootstrap(const TActorContext& ctx) final
+    {
+        auto [sn, error] = ParseSerialNumber(Input);
+
+        if (HasError(error)) {
+            auto response =
+                std::make_unique<TEvService::TEvExecuteActionResponse>(error);
+            NCloud::Reply(ctx, *RequestInfo, std::move(response));
+            Die(ctx);
+            return;
+        }
+
+        LOG_WARN(
+            ctx,
+            TBlockStoreComponents::SERVICE,
+            "Write off NVMe disk %s",
+            sn.Quote().c_str());
+
+        auto request =
+            std::make_unique<TEvLocalNVMe::TEvWriteOffNVMeDeviceRequest>();
+        request->Record.SetSerialNumber(sn);
+
+        NCloud::SendWithUndeliveryTracking(
+            ctx,
+            MakeLocalNVMeServiceId(ctx.SelfID.NodeId()),
+            std::move(request));
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -372,6 +455,15 @@ TResultOrError<IActorPtr> TServiceActor::CreateReleaseNVMeDeviceActor(
     TString input)
 {
     return {std::make_unique<TReleaseNVMeDeviceActor>(
+        std::move(requestInfo),
+        std::move(input))};
+}
+
+TResultOrError<IActorPtr> TServiceActor::CreateWriteOffNVMeDeviceActor(
+    TRequestInfoPtr requestInfo,
+    TString input)
+{
+    return {std::make_unique<TWriteOffNVMeDeviceActor>(
         std::move(requestInfo),
         std::move(input))};
 }

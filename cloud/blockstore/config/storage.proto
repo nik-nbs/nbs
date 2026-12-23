@@ -1918,4 +1918,12 @@ message TStorageServiceConfig
     // and rotmirror. A missing or invalid erasure for any channel
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
+
+    // Before CMS allows to take a host or a device away, ask the NBS server on
+    // that host whether its local NVMe devices require cleanup.
+    // Update all NBS servers first: until a server is updated, its host is not
+    // allowed to be taken away. NBS servers are recognized by their
+    // interconnect port: it must be the same on all hosts and differ from the
+    // port of disk agents.
+    optional bool LocalNVMeCmsActionsEnabled = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 }

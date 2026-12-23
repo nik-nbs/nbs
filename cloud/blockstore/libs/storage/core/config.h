@@ -1079,6 +1079,8 @@ public:
     [[nodiscard]] bool GetVolumeBalancerSkipPushBasedOnLoad() const;
     [[nodiscard]] ui32 GetVolumeBalancerMinLoadPercentage() const;
 
+    [[nodiscard]] bool GetLocalNVMeCmsActionsEnabled() const;
+
     [[nodiscard]] bool GetMergedBlobsCompressionEnabled() const;
     [[nodiscard]] ui64 GetMergedBlobsCompressionChunkSize() const;
     [[nodiscard]] ui64 GetMergedBlobsCompressionMinSavingsPercent() const;
