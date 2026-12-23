@@ -103,6 +103,7 @@ void TServiceActor::HandleExecuteAction(
         {"listnvmedevices",                   &TServiceActor::CreateListNVMeDevicesActor                   },
         {"acquirenvmedevice",                 &TServiceActor::CreateAcquireNVMeDeviceActor                 },
         {"releasenvmedevice",                 &TServiceActor::CreateReleaseNVMeDeviceActor                 },
+        {"writeoffnvmedevice",                &TServiceActor::CreateWriteOffNVMeDeviceActor                },
     };
 
     NProto::TError error;

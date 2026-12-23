@@ -37,7 +37,10 @@ void TServiceActor::ForwardRequestToDiskRegistry(
     }                                                                          \
 // BLOCKSTORE_FORWARD_REQUEST
 
-BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE(BLOCKSTORE_FORWARD_REQUEST, TEvService)
+// CmsAction needs more than the Disk Registry, see service_actor_cms.cpp
+BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE_AS_IS(
+    BLOCKSTORE_FORWARD_REQUEST,
+    TEvService)
 
 #undef BLOCKSTORE_FORWARD_REQUEST
 

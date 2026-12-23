@@ -37,6 +37,22 @@ Y_UNIT_TEST_SUITE(TLocalNVMeServiceStubTest)
             UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
         }
 
+        {
+            auto future = service->ListDirtyNVMeDevices();
+            auto [list, error] = future.GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, error.GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(0, list.size());
+        }
+
+        for (const auto& future:
+             {service->StartNVMeDeviceMaintenance("foo", false),
+              service->FinishNVMeDeviceMaintenance("foo"),
+              service->WriteOffNVMeDevice("foo")})
+        {
+            const auto& error = future.GetValueSync();
+            UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
+        }
+
         service->Stop();
     }
 }

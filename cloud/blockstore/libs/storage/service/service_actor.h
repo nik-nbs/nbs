@@ -497,6 +497,10 @@ private:
     TResultOrError<NActors::IActorPtr> CreateReleaseNVMeDeviceActor(
         TRequestInfoPtr requestInfo,
         TString input);
+
+    TResultOrError<NActors::IActorPtr> CreateWriteOffNVMeDeviceActor(
+        TRequestInfoPtr requestInfo,
+        TString input);
 };
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -86,6 +86,38 @@ struct TTestLocalNVMeService: public ILocalNVMeService
 
         return MakeFuture(MakeError(S_OK));
     }
+
+    [[nodiscard]] auto ListDirtyNVMeDevices()
+        -> TFuture<TResultOrError<TVector<NProto::TNVMeDevice>>> override
+    {
+        return MakeFuture<TResultOrError<TVector<NProto::TNVMeDevice>>>(
+            TVector<NProto::TNVMeDevice>{});
+    }
+
+    [[nodiscard]] auto StartNVMeDeviceMaintenance(
+        const TString& device,
+        bool dryRun) -> TFuture<NProto::TError> override
+    {
+        Y_UNUSED(device, dryRun);
+
+        return MakeFuture(MakeError(S_OK));
+    }
+
+    [[nodiscard]] auto FinishNVMeDeviceMaintenance(const TString& device)
+        -> TFuture<NProto::TError> override
+    {
+        Y_UNUSED(device);
+
+        return MakeFuture(MakeError(S_OK));
+    }
+
+    [[nodiscard]] auto WriteOffNVMeDevice(const TString& serialNumber)
+        -> TFuture<NProto::TError> override
+    {
+        Y_UNUSED(serialNumber);
+
+        return MakeFuture(MakeError(S_OK));
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

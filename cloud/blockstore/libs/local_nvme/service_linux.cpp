@@ -23,6 +23,7 @@
 #include <util/generic/scope.h>
 #include <util/stream/format.h>
 #include <util/stream/str.h>
+#include <util/string/ascii.h>
 #include <util/string/builder.h>
 #include <util/system/fs.h>
 
@@ -171,6 +172,12 @@ struct TOperation
 
 using TOperationPtr = std::shared_ptr<TOperation>;
 
+struct TMaintenance
+{
+    // The device may be taken away without cleanup.
+    bool WrittenOff = false;
+};
+
 struct TDriverSwitch
 {
     TMonotonic StartTime;
@@ -220,6 +227,11 @@ private:
 
     THashMap<TSerialNumber, NProto::TNVMeDevice> Devices;
     THashSet<TSerialNumber> AcquiredDevices;
+    THashMap<TSerialNumber, TMaintenance> MaintenanceDevices;
+
+    // The state cache is broken: any device may have been acquired.
+    bool AcquiredDevicesLost = false;
+
     THashMap<TSerialNumber, TOperationPtr> Operations;
     THashMap<TSerialNumber, TDriverSwitch> DriverSwitches;
 
@@ -251,8 +263,35 @@ public:
         const TSerialNumber& serialNumber,
         const TString& idempotenceId) -> TFuture<NProto::TError> final;
 
+    [[nodiscard]] auto ListDirtyNVMeDevices()
+        -> TFuture<TListDevicesResult> final;
+
+    [[nodiscard]] auto StartNVMeDeviceMaintenance(
+        const TString& device,
+        bool dryRun) -> TFuture<NProto::TError> final;
+
+    [[nodiscard]] auto FinishNVMeDeviceMaintenance(const TString& device)
+        -> TFuture<NProto::TError> final;
+
+    [[nodiscard]] auto WriteOffNVMeDevice(const TSerialNumber& serialNumber)
+        -> TFuture<NProto::TError> final;
+
 private:
     auto ListDevices() const -> TVector<NProto::TNVMeDevice>;
+    auto ListDirtyDevices() const -> TVector<NProto::TNVMeDevice>;
+
+    // `device` is a serial number or a PCI address, with or without the domain.
+    auto FindSerialNumber(const TString& device) const
+        -> std::optional<TSerialNumber>;
+    bool HasOperationInProgress(const TSerialNumber& serialNumber) const;
+    bool RequiresCleanup(const TSerialNumber& serialNumber) const;
+    auto GetDeviceState(const NProto::TNVMeDevice& device) const
+        -> NProto::ENVMeDeviceState;
+
+    auto StartDeviceMaintenance(const TString& device, bool dryRun)
+        -> NProto::TError;
+    auto FinishDeviceMaintenance(const TString& device) -> NProto::TError;
+    auto WriteOffDevice(const TSerialNumber& serialNumber) -> NProto::TError;
 
     auto AcquireDevice(
         const TSerialNumber& serialNumber,
@@ -409,7 +448,7 @@ void TLocalNVMeService::UpdateCounters()
     ui32 maintenanceDevices = 0;
 
     for (auto& [_, device]: Devices) {
-        switch (device.GetDeviceState()) {
+        switch (GetDeviceState(device)) {
             case NProto::NVME_DEVICE_STATE_ONLINE:
                 ++onlineDevices;
                 break;
@@ -636,6 +675,86 @@ auto TLocalNVMeService::ReleaseNVMeDevice(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+auto TLocalNVMeService::ListDirtyNVMeDevices() -> TFuture<TListDevicesResult>
+{
+    STORAGE_DEBUG("List dirty NVMe devices");
+
+    return Executor->Execute(
+        [weakSelf = weak_from_this()]() -> TListDevicesResult
+        {
+            auto [self, error] = EnsureIsReady(weakSelf);
+
+            if (HasError(error)) {
+                return error;
+            }
+
+            if (self->AcquiredDevicesLost) {
+                return MakeError(
+                    E_INVALID_STATE,
+                    "Acquired NVMe devices are unknown");
+            }
+
+            return self->ListDirtyDevices();
+        });
+}
+
+auto TLocalNVMeService::StartNVMeDeviceMaintenance(
+    const TString& device,
+    bool dryRun) -> TFuture<NProto::TError>
+{
+    STORAGE_INFO(
+        "Start maintenance of NVMe device " << device.Quote()
+                                            << " dryRun: " << dryRun);
+
+    return Executor->Execute(
+        [weakSelf = weak_from_this(), device, dryRun]() -> NProto::TError
+        {
+            auto [self, error] = EnsureIsReady(weakSelf);
+
+            if (HasError(error)) {
+                return error;
+            }
+
+            return self->StartDeviceMaintenance(device, dryRun);
+        });
+}
+
+auto TLocalNVMeService::FinishNVMeDeviceMaintenance(const TString& device)
+    -> TFuture<NProto::TError>
+{
+    STORAGE_INFO("Finish maintenance of NVMe device " << device.Quote());
+
+    return Executor->Execute(
+        [weakSelf = weak_from_this(), device]() -> NProto::TError
+        {
+            auto [self, error] = EnsureIsReady(weakSelf);
+
+            if (HasError(error)) {
+                return error;
+            }
+
+            return self->FinishDeviceMaintenance(device);
+        });
+}
+
+auto TLocalNVMeService::WriteOffNVMeDevice(const TSerialNumber& serialNumber)
+    -> TFuture<NProto::TError>
+{
+    STORAGE_INFO("Write off NVMe device " << serialNumber.Quote());
+
+    return Executor->Execute(
+        [weakSelf = weak_from_this(), serialNumber]() -> NProto::TError
+        {
+            auto [self, error] = EnsureIsReady(weakSelf);
+
+            if (HasError(error)) {
+                return error;
+            }
+
+            return self->WriteOffDevice(serialNumber);
+        });
+}
+
 auto TLocalNVMeService::EnsureIsReady(
     const std::weak_ptr<TLocalNVMeService>& weakService)
     -> TResultOrError<std::shared_ptr<TLocalNVMeService>>
@@ -794,6 +913,18 @@ auto TLocalNVMeService::UpdateDevices() -> NProto::TError
         fetchStartTime,
         fetchFinishTime);
 
+    if (AcquiredDevicesLost && !Devices.empty()) {
+        // Better to sanitize a clean device than to give away a dirty one.
+        STORAGE_WARN(
+            "Acquired NVMe devices are unknown: consider all "
+            << Devices.size() << " devices acquired until they are released");
+
+        for (const auto& [serialNumber, _]: Devices) {
+            AcquiredDevices.insert(serialNumber);
+        }
+        AcquiredDevicesLost = false;
+    }
+
     UpdateStateCache();
 
     return {};
@@ -917,12 +1048,23 @@ auto TLocalNVMeService::CreateStateSnapshot() const
         proto.AddAcquiredDevices()->SetSerialNumber(sn);
     }
 
+    for (const auto& [sn, maintenance]: MaintenanceDevices) {
+        auto& device = *proto.AddMaintenanceDevices();
+        device.SetSerialNumber(sn);
+        device.SetWrittenOff(maintenance.WrittenOff);
+    }
+
     return proto;
 }
 
 void TLocalNVMeService::UpdateStateCache()
 {
     if (!Config->GetStateCacheFilePath()) {
+        return;
+    }
+
+    if (AcquiredDevicesLost) {
+        // Keep the broken file, so the loss is noticed after a restart too.
         return;
     }
 
@@ -962,6 +1104,7 @@ bool TLocalNVMeService::TryRestoreStateFromCache()
         STORAGE_ERROR(
             "Failed to restore service state from cache: "
             << CurrentExceptionMessage());
+        AcquiredDevicesLost = true;
         return false;
     }
 
@@ -982,6 +1125,11 @@ bool TLocalNVMeService::TryRestoreStateFromCache()
 
     for (const auto& device: proto.GetAcquiredDevices()) {
         AcquiredDevices.emplace(device.GetSerialNumber());
+    }
+
+    for (const auto& device: proto.GetMaintenanceDevices()) {
+        MaintenanceDevices[device.GetSerialNumber()] = {
+            .WrittenOff = device.GetWrittenOff()};
     }
 
     return true;
@@ -1162,6 +1310,13 @@ auto TLocalNVMeService::AcquireDevice(
 auto TLocalNVMeService::AcquireDeviceImpl(const TSerialNumber& serialNumber)
     -> TResultOrError<NProto::TNVMeDevice>
 {
+    if (MaintenanceDevices.contains(serialNumber)) {
+        return MakeError(
+            E_INVALID_STATE,
+            TStringBuilder() << "Device " << serialNumber.Quote()
+                             << " is reserved for maintenance");
+    }
+
     auto [device, error] = ReloadDevice(serialNumber);
     if (HasError(error)) {
         return error;
@@ -1510,6 +1665,10 @@ auto TLocalNVMeService::ReleaseDeviceImpl(const TSerialNumber& serialNumber)
 
     AcquiredDevices.erase(serialNumber);
 
+    if (auto* maintenance = MaintenanceDevices.FindPtr(serialNumber)) {
+        maintenance->WrittenOff = false;
+    }
+
     UpdateStateCache();
 
     return {};
@@ -1517,16 +1676,199 @@ auto TLocalNVMeService::ReleaseDeviceImpl(const TSerialNumber& serialNumber)
 
 auto TLocalNVMeService::ListDevices() const -> TVector<NProto::TNVMeDevice>
 {
-    TVector<NProto::TNVMeDevice> devices;
-    devices.reserve(Devices.size());
+    TVector<NProto::TNVMeDevice> devices(Reserve(Devices.size()));
 
     for (const auto& [_, device]: Devices) {
         devices.push_back(device);
+        devices.back().SetDeviceState(GetDeviceState(device));
     }
 
     SortBy(devices, [](const auto& d) { return d.GetSerialNumber(); });
 
     return devices;
+}
+
+auto TLocalNVMeService::ListDirtyDevices() const -> TVector<NProto::TNVMeDevice>
+{
+    THashSet<TSerialNumber> dirty;
+
+    for (const auto& serialNumber: AcquiredDevices) {
+        if (RequiresCleanup(serialNumber)) {
+            dirty.insert(serialNumber);
+        }
+    }
+
+    for (const auto& [serialNumber, _]: Operations) {
+        if (RequiresCleanup(serialNumber)) {
+            dirty.insert(serialNumber);
+        }
+    }
+
+    TVector<NProto::TNVMeDevice> devices(Reserve(dirty.size()));
+
+    for (const auto& serialNumber: dirty) {
+        if (const auto* device = Devices.FindPtr(serialNumber)) {
+            devices.push_back(*device);
+        } else {
+            // Still acquired, but no longer reported by the provider.
+            devices.emplace_back().SetSerialNumber(serialNumber);
+        }
+    }
+
+    SortBy(devices, [](const auto& d) { return d.GetSerialNumber(); });
+
+    return devices;
+}
+
+auto TLocalNVMeService::FindSerialNumber(const TString& device) const
+    -> std::optional<TSerialNumber>
+{
+    if (!device) {
+        return std::nullopt;
+    }
+
+    if (Devices.contains(device) || AcquiredDevices.contains(device) ||
+        MaintenanceDevices.contains(device))
+    {
+        return device;
+    }
+
+    const TString pciAddr = NormalizePCIAddr(device);
+    for (const auto& [serialNumber, d]: Devices) {
+        if (AsciiEqualsIgnoreCase(d.GetPCIAddress(), pciAddr)) {
+            return serialNumber;
+        }
+    }
+
+    return std::nullopt;
+}
+
+bool TLocalNVMeService::HasOperationInProgress(
+    const TSerialNumber& serialNumber) const
+{
+    const auto* op = Operations.FindPtr(serialNumber);
+
+    return op && !(*op)->FinishTime;
+}
+
+bool TLocalNVMeService::RequiresCleanup(const TSerialNumber& serialNumber) const
+{
+    if (HasOperationInProgress(serialNumber)) {
+        return true;
+    }
+
+    // A device stays in AcquiredDevices until its sanitize succeeds.
+    if (!AcquiredDevices.contains(serialNumber)) {
+        return false;
+    }
+
+    const auto* maintenance = MaintenanceDevices.FindPtr(serialNumber);
+
+    return !maintenance || !maintenance->WrittenOff;
+}
+
+auto TLocalNVMeService::GetDeviceState(const NProto::TNVMeDevice& device) const
+    -> NProto::ENVMeDeviceState
+{
+    if (device.GetDeviceState() == NProto::NVME_DEVICE_STATE_ONLINE &&
+        MaintenanceDevices.contains(device.GetSerialNumber()))
+    {
+        return NProto::NVME_DEVICE_STATE_MAINTENANCE;
+    }
+
+    return device.GetDeviceState();
+}
+
+auto TLocalNVMeService::StartDeviceMaintenance(
+    const TString& device,
+    bool dryRun) -> NProto::TError
+{
+    const auto serialNumber = FindSerialNumber(device);
+    if (!serialNumber) {
+        return MakeError(
+            E_NOT_FOUND,
+            TStringBuilder() << "Device " << device.Quote() << " not found");
+    }
+
+    if (!dryRun && !MaintenanceDevices.contains(*serialNumber)) {
+        MaintenanceDevices.emplace(*serialNumber, TMaintenance{});
+
+        STORAGE_INFO(
+            "NVMe device " << serialNumber->Quote()
+                           << " is reserved for maintenance");
+
+        UpdateStateCache();
+    }
+
+    if (RequiresCleanup(*serialNumber)) {
+        return MakeError(
+            E_TRY_AGAIN,
+            TStringBuilder()
+                << "Device " << serialNumber->Quote() << " requires cleanup");
+    }
+
+    return {};
+}
+
+auto TLocalNVMeService::FinishDeviceMaintenance(const TString& device)
+    -> NProto::TError
+{
+    const auto serialNumber = FindSerialNumber(device);
+    if (!serialNumber) {
+        return MakeError(
+            E_NOT_FOUND,
+            TStringBuilder() << "Device " << device.Quote() << " not found");
+    }
+
+    if (!MaintenanceDevices.erase(*serialNumber)) {
+        return MakeError(S_ALREADY, "Device is not reserved for maintenance");
+    }
+
+    STORAGE_INFO(
+        "NVMe device " << serialNumber->Quote() << " is returned to service");
+
+    UpdateStateCache();
+
+    return {};
+}
+
+auto TLocalNVMeService::WriteOffDevice(const TSerialNumber& serialNumber)
+    -> NProto::TError
+{
+    // A PCI address is not accepted: it may already belong to another device.
+    if (!Devices.contains(serialNumber) &&
+        !AcquiredDevices.contains(serialNumber))
+    {
+        return MakeError(
+            E_NOT_FOUND,
+            TStringBuilder()
+                << "Device " << serialNumber.Quote() << " not found");
+    }
+
+    if (HasOperationInProgress(serialNumber)) {
+        return MakeError(
+            E_TRY_AGAIN,
+            TStringBuilder() << "Device " << serialNumber.Quote()
+                             << " has an operation in progress");
+    }
+
+    if (!RequiresCleanup(serialNumber)) {
+        return MakeError(
+            S_ALREADY,
+            TStringBuilder() << "Device " << serialNumber.Quote()
+                             << " doesn't require cleanup");
+    }
+
+    MaintenanceDevices[serialNumber].WrittenOff = true;
+
+    STORAGE_WARN(
+        "NVMe device " << serialNumber.Quote()
+                       << " is written off: it may be taken away with client "
+                          "data on it");
+
+    UpdateStateCache();
+
+    return {};
 }
 
 }   // namespace

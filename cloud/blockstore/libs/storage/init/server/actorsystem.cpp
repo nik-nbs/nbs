@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/storage/api/disk_agent.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry_proxy.h>
+#include <cloud/blockstore/libs/storage/api/local_nvme.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/api/stats_service.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
@@ -25,6 +26,7 @@
 #include <cloud/blockstore/libs/storage/disk_registry_proxy/disk_registry_proxy.h>
 #include <cloud/blockstore/libs/storage/disk_registry_proxy/model/config.h>
 #include <cloud/blockstore/libs/storage/init/common/actorsystem.h>
+#include <cloud/blockstore/libs/storage/local_nvme/local_nvme.h>
 #include <cloud/blockstore/libs/storage/partition/part_actor.h>
 #include <cloud/blockstore/libs/storage/partition2/part2_actor.h>
 #include <cloud/blockstore/libs/storage/service/service.h>
@@ -408,6 +410,22 @@ public:
                 MakeDiskAgentServiceId(Args.NodeId),
                 TActorSetupCmd(
                     diskAgent.release(),
+                    TMailboxType::Revolving,
+                    appData->UserPoolId));
+        }
+
+        //
+        // LocalNVMe
+        //
+
+        // The main server is the one that manages the devices.
+        if (!Args.TemporaryServer && Args.LocalNVMeService) {
+            auto localNVMe = CreateLocalNVMeActor(Args.LocalNVMeService);
+
+            setup->LocalServices.emplace_back(
+                MakeLocalNVMeServiceId(Args.NodeId),
+                TActorSetupCmd(
+                    localNVMe.release(),
                     TMailboxType::Revolving,
                     appData->UserPoolId));
         }

@@ -17,6 +17,7 @@
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/local_nvme/service.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
+#include <cloud/blockstore/libs/storage/api/local_nvme.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/api/stats_service.h>
@@ -30,6 +31,7 @@
 #include <cloud/blockstore/libs/storage/core/partition_budget_manager.h>
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/tablet_proxy_config.h>
+#include <cloud/blockstore/libs/storage/local_nvme/local_nvme.h>
 #include <cloud/blockstore/libs/storage/service/service.h>
 #include <cloud/blockstore/libs/storage/ss_proxy/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/stats_service/stats_service.h>
@@ -376,10 +378,26 @@ ui32 TTestEnv::CreateBlockStoreNode(
         disk.SetModel("Test NVMe disk");
     }
 
+    auto localNVMeService =
+        State.LocalNVMeService
+            ? State.LocalNVMeService
+            : CreateLocalNVMeServiceMock(std::move(NVMeDevices));
+
+    auto localNVMe = CreateLocalNVMeActor(localNVMeService);
+    auto localNVMeId = Runtime.Register(
+        localNVMe.release(),
+        nodeIdx,
+        appData->UserPoolId);
+    Runtime.EnableScheduleForActor(localNVMeId);
+    Runtime.RegisterService(
+        MakeLocalNVMeServiceId(Runtime.GetNodeId(nodeIdx)),
+        localNVMeId,
+        nodeIdx);
+
     auto diskAgent = std::make_unique<TDiskAgentMock>(
         google::protobuf::RepeatedPtrField<NProto::TDeviceConfig>(),
         TDiskAgentStatePtr(),
-        CreateLocalNVMeServiceMock(std::move(NVMeDevices)));
+        localNVMeService);
 
     auto diskAgentId = Runtime.Register(
         diskAgent.release(),

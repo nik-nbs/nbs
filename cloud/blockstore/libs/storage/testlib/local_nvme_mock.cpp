@@ -79,6 +79,42 @@ public:
             TStringBuilder()
                 << "Disk " << serialNumber.Quote() << " not found"));
     }
+
+    [[nodiscard]] auto ListDirtyNVMeDevices()
+        -> TFuture<TResultOrError<TVector<NProto::TNVMeDevice>>> final
+    {
+        return MakeFuture<TResultOrError<TVector<NProto::TNVMeDevice>>>(
+            TVector<NProto::TNVMeDevice>{});
+    }
+
+    [[nodiscard]] auto StartNVMeDeviceMaintenance(
+        const TString& device,
+        bool dryRun) -> TFuture<NProto::TError> final
+    {
+        Y_UNUSED(dryRun);
+
+        return DeviceNotFound(device);
+    }
+
+    [[nodiscard]] auto FinishNVMeDeviceMaintenance(const TString& device)
+        -> TFuture<NProto::TError> final
+    {
+        return DeviceNotFound(device);
+    }
+
+    [[nodiscard]] auto WriteOffNVMeDevice(const TString& serialNumber)
+        -> TFuture<NProto::TError> final
+    {
+        return DeviceNotFound(serialNumber);
+    }
+
+private:
+    static auto DeviceNotFound(const TString& device) -> TFuture<NProto::TError>
+    {
+        return MakeFuture(MakeError(
+            E_NOT_FOUND,
+            TStringBuilder() << "Disk " << device.Quote() << " not found"));
+    }
 };
 
 }   // namespace
