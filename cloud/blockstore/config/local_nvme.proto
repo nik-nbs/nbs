@@ -11,7 +11,8 @@ message TLocalNVMeConfig {
     optional string DevicesSourceUri = 1;
 
     // Path to the file for persisting the service state.
-    // Used to restore state after restart.
+    // Used to restore state after restart. Without it, all devices are
+    // considered to hold client data until they are released.
     optional string StateCacheFilePath = 2;
 
     // How often to poll the device provider while no NVMe devices are available (in milliseconds).
@@ -44,4 +45,9 @@ message TLocalNVMeConfig {
     // Acquire the VFIO group before rebinding a released device to the nvme driver.
     // Default: true.
     optional bool AcquireVfioGroupOnRelease = 6;
+
+    // For how long a device can't be acquired after a CMS request to remove it
+    // (in milliseconds). Must exceed the interval between such requests.
+    // Default: 15 minutes.
+    optional uint32 MaintenanceReservationTimeout = 7;
 }

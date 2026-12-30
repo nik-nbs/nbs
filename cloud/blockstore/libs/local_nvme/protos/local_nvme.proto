@@ -63,4 +63,13 @@ message TLocalNVMeServiceState
 
     // List of acquired NVMe devices.
     repeated TAcquiredDevice AcquiredDevices = 2;
+
+    message TUncleanDevice
+    {
+        // Serial number of the device.
+        string SerialNumber = 1;
+    }
+
+    // List of NVMe devices that require cleanup even if they are not acquired.
+    repeated TUncleanDevice UncleanDevices = 3;
 };

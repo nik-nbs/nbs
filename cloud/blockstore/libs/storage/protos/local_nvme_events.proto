@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package NCloud.NBlockStore.NProto;
+
+import "cloud/blockstore/public/api/protos/cms.proto";
+import "cloud/storage/core/protos/error.proto";
+
+option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/libs/storage/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+// Check whether CMS actions have to wait for the local NVMe devices of the
+// receiving host. REMOVE_DEVICE also reserves the device.
+
+message TLocalNVMeCmsActionRequest
+{
+    // REMOVE_HOST and REMOVE_DEVICE actions for this host.
+    repeated TAction Actions = 1;
+}
+
+message TLocalNVMeCmsActionResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // Results, one per action:
+    //  S_OK         no local NVMe devices prevent the action;
+    //  E_TRY_AGAIN  local NVMe devices require cleanup.
+    repeated NCloud.NProto.TError Results = 2;
+}

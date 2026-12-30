@@ -20,6 +20,7 @@ PEERDIR(
     cloud/blockstore/libs/storage/disk_registry_proxy
     cloud/blockstore/libs/storage/disk_registry_proxy/model
     cloud/blockstore/libs/storage/init/common
+    cloud/blockstore/libs/storage/local_nvme
     cloud/blockstore/libs/storage/partition
     cloud/blockstore/libs/storage/partition2
     cloud/blockstore/libs/storage/service

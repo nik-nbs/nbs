@@ -7,6 +7,7 @@ SRCS(
     disk_registry.cpp
     disk_registry_proxy.cpp
     fresh_blocks_writer.cpp
+    local_nvme.cpp
     partition.cpp
     partition2.cpp
     service.cpp

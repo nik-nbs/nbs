@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cloud/blockstore/libs/local_nvme/public.h>
 #include <cloud/blockstore/libs/storage/protos/disk.pb.h>
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -84,6 +85,9 @@ using TDiskRegistryStatePtr = TIntrusivePtr<TDiskRegistryState>;
 struct TTestEnvState
 {
     TDiskRegistryStatePtr DiskRegistryState;
+
+    // By default, a mock with a single device is used.
+    ILocalNVMeServicePtr LocalNVMeService;
 
     TTestEnvState(TDiskRegistryStatePtr diskRegistryState)
         : DiskRegistryState(std::move(diskRegistryState))

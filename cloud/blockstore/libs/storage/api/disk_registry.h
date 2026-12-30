@@ -60,18 +60,23 @@ namespace NCloud::NBlockStore::NStorage {
     xxx(UpdateVolumeHealth,                 __VA_ARGS__)                       \
 // BLOCKSTORE_DISK_REGISTRY_REQUESTS_PROTO
 
-// requests forwarded from service to disk_registry
-#define BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE(xxx, ...)                \
+// requests forwarded from service to disk_registry without any processing
+#define BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE_AS_IS(xxx, ...)          \
     xxx(CreatePlacementGroup,           __VA_ARGS__)                           \
     xxx(DestroyPlacementGroup,          __VA_ARGS__)                           \
     xxx(AlterPlacementGroupMembership,  __VA_ARGS__)                           \
     xxx(ListPlacementGroups,            __VA_ARGS__)                           \
     xxx(DescribePlacementGroup,         __VA_ARGS__)                           \
-    xxx(CmsAction,                      __VA_ARGS__)                           \
     xxx(QueryAvailableStorage,          __VA_ARGS__)                           \
     xxx(ResumeDevice,                   __VA_ARGS__)                           \
     xxx(QueryAgentsInfo,                __VA_ARGS__)                           \
     xxx(ListDiskStates,                 __VA_ARGS__)                           \
+// BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE_AS_IS
+
+// requests forwarded from service to disk_registry
+#define BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE(xxx, ...)                \
+    BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE_AS_IS(xxx, __VA_ARGS__)      \
+    xxx(CmsAction,                      __VA_ARGS__)                           \
 // BLOCKSTORE_DISK_REGISTRY_REQUESTS_FWD_SERVICE
 
 #define BLOCKSTORE_DISK_REGISTRY_REQUESTS(xxx, ...)                            \

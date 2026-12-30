@@ -849,6 +849,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(VolumeBalancerWarningSampleCount,           ui32,       20            )\
     xxx(VolumeBalancerSkipPushBasedOnLoad,          bool,       false         )\
     xxx(VolumeBalancerMinLoadPercentage,            ui32,       50            )\
+    xxx(LocalNVMeCmsActionsEnabled,                 bool,       false         )\
                                                                                \
     xxx(MergedBlobsCompressionEnabled,             bool,      false           )\
     xxx(MergedBlobsCompressionChunkSize,           ui64,      32_KB           )\
