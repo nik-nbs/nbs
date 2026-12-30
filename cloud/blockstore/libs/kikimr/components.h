@@ -42,6 +42,7 @@ namespace NCloud::NBlockStore {
     xxx(SERVICE_EXT)                                                           \
     xxx(CELLS)                                                                 \
     xxx(CONFIGS_MANAGER)                                                       \
+    xxx(LOCAL_NVME)                                                            \
 // BLOCKSTORE_ACTORS
 
 #define BLOCKSTORE_COMPONENTS(xxx)                                             \
@@ -59,7 +60,6 @@ namespace NCloud::NBlockStore {
     xxx(LOCAL_STORAGE)                                                         \
     xxx(EXTERNAL_ENDPOINT)                                                     \
     xxx(NVME)                                                                  \
-    xxx(LOCAL_NVME)                                                            \
     BLOCKSTORE_ACTORS(xxx)                                                     \
     xxx(USER_STATS)                                                            \
     xxx(TLS_CERTIFICATE_PROVIDER)                                              \

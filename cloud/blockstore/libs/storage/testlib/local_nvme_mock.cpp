@@ -79,6 +79,21 @@ public:
             TStringBuilder()
                 << "Disk " << serialNumber.Quote() << " not found"));
     }
+
+    [[nodiscard]] auto ListDirtyNVMeDevices()
+        -> TFuture<TResultOrError<TVector<NProto::TNVMeDevice>>> final
+    {
+        return MakeFuture<TResultOrError<TVector<NProto::TNVMeDevice>>>(
+            TVector<NProto::TNVMeDevice>{});
+    }
+
+    [[nodiscard]] auto ReserveNVMeDevices(TVector<TString> serialNumbers)
+        -> TFuture<NProto::TError> final
+    {
+        Y_UNUSED(serialNumbers);
+
+        return MakeFuture(NProto::TError());
+    }
 };
 
 }   // namespace

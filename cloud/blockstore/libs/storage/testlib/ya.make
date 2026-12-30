@@ -25,12 +25,14 @@ PEERDIR(
     cloud/blockstore/libs/discovery
     cloud/blockstore/libs/endpoints
     cloud/blockstore/libs/kikimr
+    cloud/blockstore/libs/local_nvme
     cloud/blockstore/libs/local_nvme/protos
     cloud/blockstore/libs/service
     cloud/blockstore/libs/storage/api
     cloud/blockstore/libs/storage/cell_proxy
     cloud/blockstore/libs/storage/core
     cloud/blockstore/libs/storage/disk_agent/actors
+    cloud/blockstore/libs/storage/local_nvme
     cloud/blockstore/libs/storage/service
     cloud/blockstore/libs/storage/ss_proxy
     cloud/blockstore/libs/storage/stats_service

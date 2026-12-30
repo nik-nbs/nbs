@@ -63,6 +63,24 @@ public:
             TStringBuilder()
                 << "Device " << serialNumber.Quote() << " not found"));
     }
+
+    [[nodiscard]] auto ListDirtyNVMeDevices()
+        -> TFuture<TResultOrError<TVector<NProto::TNVMeDevice>>> final
+    {
+        return MakeFuture<TResultOrError<TVector<NProto::TNVMeDevice>>>(
+            TVector<NProto::TNVMeDevice>{});
+    }
+
+    [[nodiscard]] auto ReserveNVMeDevices(TVector<TString> serialNumbers)
+        -> TFuture<NProto::TError> final
+    {
+        if (!serialNumbers) {
+            return MakeFuture(NProto::TError());
+        }
+
+        return MakeFuture(
+            MakeError(E_INVALID_STATE, "Local NVMe is not configured"));
+    }
 };
 
 }   // namespace

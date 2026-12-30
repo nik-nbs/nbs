@@ -6,6 +6,7 @@ SRCS(
     service_state_ut.cpp
     service_ut_actions.cpp
     service_ut_cell_proxy.cpp
+    service_ut_cms.cpp
     service_ut_get_tablet_boot_infos.cpp
     service_ut_get_tablet_state.cpp
     service_ut_alter.cpp
@@ -32,6 +33,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/blockstore/libs/local_nvme
     cloud/blockstore/libs/storage/testlib
     cloud/storage/core/libs/hive_proxy
 )

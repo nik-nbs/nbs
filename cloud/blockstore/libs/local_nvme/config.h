@@ -49,6 +49,7 @@ public:
     [[nodiscard]] TDuration GetUpdateCountersInterval() const;
     [[nodiscard]] std::optional<TNVMeLockdownConfig> GetLockdownConfig() const;
     [[nodiscard]] bool GetAcquireVfioGroupOnRelease() const;
+    [[nodiscard]] TDuration GetMaintenanceReservationTimeout() const;
 
     void Dump(IOutputStream& out) const;
     void DumpHtml(IOutputStream& out) const;

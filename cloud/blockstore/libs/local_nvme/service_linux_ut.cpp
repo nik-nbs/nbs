@@ -832,6 +832,78 @@ struct TFixture: public TFixtureBase
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TMaintenanceFixture: public TFixture
+{
+    void SetUp(NUnitTest::TTestContext& testContext) override
+    {
+        TFixture::SetUp(testContext);
+
+        SysFs->GetVfioDeviceForPCIDeviceImpl = [](const TString&)
+        {
+            return TString("vfio0");
+        };
+    }
+
+    void WaitReady() const
+    {
+        CheckError(S_OK, ListNVMeDevices().GetError());
+    }
+
+    void Restart()
+    {
+        Service->Stop();
+        Service = CreateService();
+        Service->Start();
+    }
+
+    auto Acquire(const TString& serialNumber) const -> NProto::TError
+    {
+        return Service->AcquireNVMeDevice(serialNumber, EmptyIdempotenceId)
+            .GetValueSync()
+            .GetError();
+    }
+
+    // Releases NVME_0.
+    auto Release(NProto::TError sanitizeStatus) const -> NProto::TError
+    {
+        auto future = Service->ReleaseNVMeDevice("NVME_0", EmptyIdempotenceId);
+        NVMeManager->WaitSanitizeRequested();
+        UNIT_ASSERT_VALUES_EQUAL("NVME_0", ListDirty().at(0));
+        NVMeManager->UpdateSanitizeStatus(
+            "/dev/nvme0",
+            std::move(sanitizeStatus),
+            100.0);
+        return future.GetValueSync();
+    }
+
+    auto Reserve(const TString& serialNumber) const -> NProto::TError
+    {
+        return Service->ReserveNVMeDevices({serialNumber}).GetValueSync();
+    }
+
+    auto ListDirty() const -> TVector<TString>
+    {
+        const auto r = Service->ListDirtyNVMeDevices().GetValueSync();
+        CheckError(S_OK, r.GetError());
+
+        TVector<TString> serialNumbers;
+        for (const auto& device: r.GetResult()) {
+            serialNumbers.push_back(device.GetSerialNumber());
+        }
+        return serialNumbers;
+    }
+
+    static void CheckError(ui32 expectedCode, const NProto::TError& error)
+    {
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            expectedCode,
+            error.GetCode(),
+            FormatError(error));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TFixtureInfra: public TFixtureBase
 {
     ILocalNVMeDeviceProviderPtr DeviceProvider;
@@ -1583,6 +1655,9 @@ Y_UNIT_TEST_SUITE(TLocalNVMeServiceTest)
                     "#" << i);
             }
         }
+
+        const auto dirty = Service->ListDirtyNVMeDevices().GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(Devices.size(), dirty.GetResult().size());
     }
 
     Y_UNIT_TEST_F(ShouldHandleRequestsAsync, TFixture)
@@ -2886,6 +2961,126 @@ Y_UNIT_TEST_SUITE(TLocalNVMeServiceTest)
                 devices[i].DebugString(),
                 "#" << i);
         }
+    }
+
+    Y_UNIT_TEST_F(ShouldListDirtyDevices, TMaintenanceFixture)
+    {
+        const TVector<TString> all{"NVME_0", "NVME_1", "NVME_2", "NVME_3"};
+        const TVector<TString> withoutFirst{"NVME_1", "NVME_2", "NVME_3"};
+
+        CheckError(
+            E_REJECTED,
+            Service->ListDirtyNVMeDevices().GetValueSync().GetError());
+
+        SetProviderReady();
+        WaitReady();
+
+        // Never sanitized.
+        UNIT_ASSERT_VALUES_EQUAL(all, ListDirty());
+
+        CheckError(S_OK, Release(MakeError(S_OK)));
+        UNIT_ASSERT_VALUES_EQUAL(withoutFirst, ListDirty());
+
+        CheckError(S_OK, Acquire("NVME_0"));
+        UNIT_ASSERT_VALUES_EQUAL(all, ListDirty());
+
+        CheckError(S_OK, Release(MakeError(S_OK)));
+        Restart();
+        WaitReady();
+        UNIT_ASSERT_VALUES_EQUAL(withoutFirst, ListDirty());
+
+        CheckError(E_FAIL, Release(MakeError(E_FAIL)));
+        Restart();
+        WaitReady();
+        UNIT_ASSERT_VALUES_EQUAL(all, ListDirty());
+    }
+
+    Y_UNIT_TEST_F(ShouldConsiderUnreadableDeviceDirty, TMaintenanceFixture)
+    {
+        SysFs->AddrToDevice.erase(Devices[0].GetPCIAddress());
+
+        SetProviderReady();
+        WaitReady();
+
+        UNIT_ASSERT_VALUES_EQUAL("NVME_0", ListDirty().at(0));
+    }
+
+    Y_UNIT_TEST_F(ShouldTrustStateCache, TMaintenanceFixture)
+    {
+        NProto::TLocalNVMeServiceState proto;
+        proto.MutableDevices()->Assign(Devices.begin(), Devices.end());
+        // No longer reported by the provider.
+        proto.AddAcquiredDevices()->SetSerialNumber("NVME_GONE");
+        SerializeToTextFormat(proto, Config->GetStateCacheFilePath());
+
+        Restart();
+        WaitReady();
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>{"NVME_GONE"}, ListDirty());
+    }
+
+    Y_UNIT_TEST_F(ShouldReserveDevice, TMaintenanceFixture)
+    {
+        CheckError(E_REJECTED, Reserve("NVME_0"));
+
+        SetProviderReady();
+        WaitReady();
+
+        CheckError(S_OK, Acquire("NVME_0"));
+        CheckError(S_OK, Reserve("NVME_0"));
+
+        const auto devices = ListNVMeDevices().ExtractResult();
+        UNIT_ASSERT_EQUAL(
+            NProto::NVME_DEVICE_STATE_MAINTENANCE,
+            devices[0].GetDeviceState());
+        UNIT_ASSERT_EQUAL(
+            NProto::NVME_DEVICE_STATE_ONLINE,
+            devices[2].GetDeviceState());
+
+        CheckError(S_OK, Release(MakeError(S_OK)));
+        CheckError(E_INVALID_STATE, Acquire("NVME_0"));
+        CheckError(S_OK, Acquire("NVME_2"));
+    }
+
+    Y_UNIT_TEST_F(ShouldRenewAndExpireReservation, TMaintenanceFixture)
+    {
+        auto proto = Config->GetConfigProto();
+        proto.SetMaintenanceReservationTimeout(3000);
+        Config = std::make_shared<TLocalNVMeConfig>(std::move(proto));
+        Restart();
+
+        SetProviderReady();
+        WaitReady();
+
+        CheckError(S_OK, Reserve("NVME_0"));
+        Sleep(2s);
+        CheckError(S_OK, Reserve("NVME_0"));
+        Sleep(1500ms);
+        CheckError(E_INVALID_STATE, Acquire("NVME_0"));
+        Sleep(2s);
+        CheckError(S_OK, Acquire("NVME_0"));
+    }
+
+    Y_UNIT_TEST_F(ShouldReserveDeviceBeforeDiscovery, TMaintenanceFixture)
+    {
+        auto discovered = std::make_shared<std::atomic<bool>>(false);
+        DeviceProvider->ListNVMeDevicesImpl.SetValue(
+            [this, discovered]
+            {
+                return MakeFuture(
+                    *discovered ? CreateDeviceList()
+                                : TVector<NProto::TNVMeDevice>{});
+            });
+        WaitReady();
+
+        CheckError(S_OK, Reserve("NVME_0"));
+
+        *discovered = true;
+        while (ListNVMeDevices().GetResult().empty()) {
+            Sleep(100ms);
+        }
+
+        CheckError(E_INVALID_STATE, Acquire("NVME_0"));
     }
 }
 
